@@ -636,3 +636,59 @@ def test_postgres_branch_manager_dietitian_query_is_branch_scoped(monkeypatch):
     assert auth_admin.list_admin_dietitians(("branch_manager", "manager-1")) == []
     assert "WHERE d.branch_id = %s" in statements[1][0]
     assert statements[1][1] == ("branch-1",)
+
+
+def test_branch_manager_schedule_is_branch_scoped_and_flags_urgent_requests():
+    from datetime import datetime, timedelta
+
+    assert create_staff(new_staff(role="branch_manager", email="manager@example.test")).status_code == 201
+    token = login_staff("manager@example.test").json()["access_token"]
+    state.branches_db["branch-2"] = {"branch_id": "branch-2", "name": "Second Branch"}
+    state.users_db.update(
+        {
+            "diet-1": {"id": "diet-1", "type": "dietitian", "full_name": "Branch Dietitian", "branch_id": "branch-1"},
+            "diet-2": {"id": "diet-2", "type": "dietitian", "full_name": "Other Dietitian", "branch_id": "branch-2"},
+            "patient-1": {"id": "patient-1", "type": "client", "full_name": "Branch Patient"},
+            "patient-2": {"id": "patient-2", "type": "client", "full_name": "Other Patient"},
+        }
+    )
+    at = lambda **delta: (datetime.now() + timedelta(**delta)).isoformat()  # noqa: E731
+    state.appointments_db.update(
+        {
+            "urgent": {"appointment_id": "urgent", "dietitian_id": "diet-1", "client_id": "patient-1",
+                       "appointment_date": at(hours=20), "status": "PENDING", "notes": "private"},
+            "later": {"appointment_id": "later", "dietitian_id": "diet-1", "client_id": "patient-1",
+                      "appointment_date": at(days=5), "status": "PENDING"},
+            "confirmed": {"appointment_id": "confirmed", "dietitian_id": "diet-1", "client_id": "patient-1",
+                          "appointment_date": at(days=1), "status": "CONFIRMED"},
+            "past": {"appointment_id": "past", "dietitian_id": "diet-1", "client_id": "patient-1",
+                     "appointment_date": at(days=-3), "status": "COMPLETED"},
+            "other-branch": {"appointment_id": "other-branch", "dietitian_id": "diet-2", "client_id": "patient-2",
+                             "appointment_date": at(days=1), "status": "CONFIRMED"},
+        }
+    )
+
+    response = api.get("/api/v1/branch-manager/appointments", headers=bearer(token))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["branch_name"] == "Main Branch"
+    assert [d["dietitian_id"] for d in body["dietitians"]] == ["diet-1"]
+    by_id = {item["appointment_id"]: item for item in body["appointments"]}
+    assert set(by_id) == {"urgent", "later", "confirmed"}
+    assert by_id["urgent"]["needs_decision"] is True
+    assert by_id["later"]["needs_decision"] is False
+    assert by_id["confirmed"]["patient_name"] == "Branch Patient"
+    assert by_id["confirmed"]["dietitian_name"] == "Branch Dietitian"
+    assert "private" not in response.text and "Other Patient" not in response.text
+
+
+def test_staff_cannot_list_practice_wide_appointments():
+    for role, email in (("branch_manager", "manager@example.test"), ("reception", "reception@example.test")):
+        assert create_staff(new_staff(role=role, email=email)).status_code == 201
+        token = login_staff(email).json()["access_token"]
+        assert api.get("/api/v1/appointments", headers=bearer(token)).status_code == 403
+    assert create_staff(new_staff(role="reception", email="r2@example.test")).status_code == 201
+    reception = login_staff("r2@example.test").json()["access_token"]
+    assert api.get("/api/v1/branch-manager/appointments", headers=bearer(reception)).status_code in (401, 403)
+    assert api.get("/api/v1/appointments", headers=bearer("admin-token")).status_code == 200

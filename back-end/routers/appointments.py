@@ -507,6 +507,11 @@ def get_appointments(
             )
         dietitian_id = account_id
 
+    elif role != "admin":
+        # Staff roles are branch-scoped; branch managers use
+        # /api/v1/branch-manager/appointments instead of this practice-wide list.
+        raise HTTPException(status_code=403, detail="Cannot view appointments")
+
     if config.DATABASE_ENABLED:
         with database.cursor() as cursor:
             filters = []

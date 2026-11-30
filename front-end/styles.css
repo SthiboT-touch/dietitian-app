@@ -3553,3 +3553,93 @@ textarea {
     color: #4b5747;
     font-style: italic;
 }
+
+/* Branch manager: branch appointments schedule */
+.branch-schedule-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+    margin-bottom: 8px;
+}
+.branch-schedule-filters label {
+    display: grid;
+    flex: 1 1 170px;
+    gap: 5px;
+    color: #5d6a59;
+    font-size: 12px;
+    font-weight: 600;
+}
+.branch-schedule-filters .button {
+    flex: none;
+    min-height: 42px;
+}
+.branch-schedule-day {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 22px 0 8px;
+    color: var(--green-deep);
+    font-size: 15px;
+}
+.branch-schedule-day span {
+    color: #7d8479;
+    font-size: 12px;
+    font-weight: 500;
+}
+.branch-schedule-table td:first-child {
+    white-space: nowrap;
+    font-weight: 600;
+}
+.branch-schedule-duration {
+    display: block;
+    color: #7d8479;
+    font-size: 11px;
+    font-weight: 400;
+}
+.branch-schedule-table tr.needs-decision td {
+    background: #fff7e8;
+}
+.branch-schedule-table tr.needs-decision td:first-child {
+    box-shadow: inset 4px 0 0 #d97706;
+}
+.branch-needs-decision {
+    display: inline-flex;
+    margin-left: 6px;
+    padding: 5px 8px;
+    border-radius: 3px;
+    background: #fde7c2;
+    color: #92400e;
+    font-size: 8px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+.admin-stat.branch-stat-urgent {
+    border-color: #f2c784;
+    background: #fff7e8;
+}
+.admin-stat.branch-stat-urgent strong {
+    color: #b45309;
+}
+.branch-urgent-note {
+    margin: 0 0 14px;
+    padding: 10px 14px;
+    border-left: 4px solid #d97706;
+    border-radius: 4px;
+    background: #fff7e8;
+    color: #7c4a03;
+    font-size: 13px;
+}
+.branch-schedule-table {
+    table-layout: fixed;
+}
+.branch-schedule-table th:nth-child(1) { width: 14%; }
+.branch-schedule-table th:nth-child(2) { width: 24%; }
+.branch-schedule-table th:nth-child(3) { width: 22%; }
+.branch-schedule-table th:nth-child(4) { width: 14%; }
+.branch-schedule-table th:nth-child(5) { width: 26%; }
+.admin-stat-grid + .branch-urgent-note {
+    margin-top: 14px;
+}

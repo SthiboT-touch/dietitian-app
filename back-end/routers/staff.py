@@ -5,6 +5,7 @@ client health record privileges or broad administrator permissions by default.
 """
 
 import uuid
+from datetime import datetime, timedelta
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -20,7 +21,15 @@ from role_management import (
     require_roles,
 )
 from security import hash_password
-from state import branches_db, staff_accounts_db, staff_sessions_db, users_db, admins_db
+from state import (
+    admins_db,
+    appointments_db,
+    branches_db,
+    clients_db,
+    staff_accounts_db,
+    staff_sessions_db,
+    users_db,
+)
 
 router = APIRouter(tags=["Staff Roles & Permissions"])
 StaffRole = Literal[
@@ -160,6 +169,99 @@ def branch_manager_overview(identity=Depends(require_roles("branch_manager"))):
         "reception_staff": role_counts.get("reception", 0),
         "branch_managers": role_counts.get("branch_manager", 0),
         "dietitians": dietitian_count,
+    }
+
+
+URGENT_REQUEST_WINDOW = timedelta(hours=48)
+MAX_BRANCH_APPOINTMENTS = 500
+
+
+def _as_datetime(value):
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+
+@router.get("/api/v1/branch-manager/appointments")
+def branch_manager_appointments(identity=Depends(require_roles("branch_manager"))):
+    """Today's and upcoming appointments for the manager's branch.
+
+    Scheduling details only (who, when, status); no clinical notes.
+    """
+    branch_id = branch_id_for_manager(identity[1])
+    if config.DATABASE_ENABLED:
+        with database.cursor() as cursor:
+            cursor.execute("SELECT name FROM branch WHERE branch_id = %s", (branch_id,))
+            branch = cursor.fetchone()
+            cursor.execute(
+                "SELECT dietitian_id, TRIM(first_name || ' ' || last_name) AS full_name, status "
+                "FROM dietitian WHERE branch_id = %s ORDER BY LOWER(first_name), LOWER(last_name)",
+                (branch_id,),
+            )
+            dietitians = [dict(row) for row in cursor.fetchall()]
+            cursor.execute(
+                "SELECT a.appointment_id, a.date_time, a.duration, a.status, a.appointment_type, "
+                "a.consultation_type, a.visit_type, a.dietitian_id, a.client_id, c.name AS patient_name "
+                "FROM appointment a JOIN dietitian d ON d.dietitian_id = a.dietitian_id "
+                "LEFT JOIN client c ON c.client_id = a.client_id "
+                "WHERE d.branch_id = %s ORDER BY a.date_time DESC LIMIT 2000",
+                (branch_id,),
+            )
+            rows = [dict(row) for row in cursor.fetchall()]
+        branch_name = branch["name"] if branch else "Branch"
+    else:
+        branch_name = branches_db.get(branch_id, {}).get("name", "Branch")
+        dietitians = [
+            {"dietitian_id": str(user_id), "full_name": user.get("full_name") or user.get("name", ""), "status": user.get("status")}
+            for user_id, user in users_db.items()
+            if user.get("type") == "dietitian" and str(user.get("branch_id")) == str(branch_id)
+        ]
+        branch_dietitians = {item["dietitian_id"] for item in dietitians}
+        rows = [
+            {
+                **appointment,
+                "date_time": appointment.get("appointment_date"),
+                "patient_name": (clients_db.get(appointment.get("client_id")) or users_db.get(appointment.get("client_id")) or {}).get("full_name")
+                or (clients_db.get(appointment.get("client_id")) or users_db.get(appointment.get("client_id")) or {}).get("name"),
+            }
+            for appointment in appointments_db.values()
+            if str(appointment.get("dietitian_id")) in branch_dietitians
+        ]
+
+    names = {str(item["dietitian_id"]): item["full_name"] for item in dietitians}
+    appointments = []
+    for row in rows:
+        when = _as_datetime(row.get("date_time"))
+        if when is None:
+            continue
+        now = datetime.now(when.tzinfo) if when.tzinfo else datetime.now()
+        start_of_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if when < start_of_today:
+            continue
+        status = str(row.get("status") or "PENDING").upper()
+        appointments.append({
+            "appointment_id": str(row["appointment_id"]),
+            "appointment_date": when.isoformat(),
+            "duration": row.get("duration"),
+            "status": status,
+            "appointment_type": row.get("appointment_type"),
+            "consultation_type": row.get("consultation_type"),
+            "visit_type": row.get("visit_type"),
+            "dietitian_id": str(row.get("dietitian_id")),
+            "dietitian_name": names.get(str(row.get("dietitian_id")), "Dietitian"),
+            "patient_name": row.get("patient_name") or "Patient",
+            # A request for a visit in the next 48 hours needs a decision soon.
+            "needs_decision": status == "PENDING" and now <= when <= now + URGENT_REQUEST_WINDOW,
+        })
+    appointments.sort(key=lambda item: item["appointment_date"])
+    return {
+        "branch_id": branch_id,
+        "branch_name": branch_name,
+        "dietitians": [{"dietitian_id": str(item["dietitian_id"]), "full_name": item["full_name"]} for item in dietitians],
+        "appointments": appointments[:MAX_BRANCH_APPOINTMENTS],
     }
 
 

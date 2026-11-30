@@ -342,6 +342,9 @@ function showWorkspace(user, initialView = "overview") {
     document.querySelectorAll("[data-manager-dietitian-only]").forEach((item) => {
         item.hidden = !isAdmin && user.type !== "branch_manager";
     });
+    document.querySelectorAll("[data-branch-manager-only]").forEach((item) => {
+        item.hidden = user.type !== "branch_manager";
+    });
     document.querySelectorAll("[data-manager-approval-only]").forEach((item) => {
         item.hidden = !isAdmin && user.type !== "branch_manager";
     });
@@ -3626,6 +3629,8 @@ async function loadView(view, initialAIPanel = "coach") {
             await renderAdminBranches();
         } else if (view === "admin-clients") {
             await renderAdminClients();
+        } else if (view === "branch-appointments") {
+            await renderBranchAppointments();
         } else if (view === "admin-reports") {
             await renderAdminReports();
         } else if (view === "admin-audit-logs") {
@@ -4719,6 +4724,113 @@ async function renderAdminClients() {
         ]),
         "No patient accounts are registered yet.",
     )}`;
+}
+
+// Branch managers: today's and upcoming appointments across the branch's dietitians.
+async function renderBranchAppointments() {
+    const data = await request("/api/v1/branch-manager/appointments");
+    const appointments = Array.isArray(data.appointments) ? data.appointments : [];
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const dayMs = 24 * 60 * 60 * 1000;
+    const isActive = (item) => ["PENDING", "CONFIRMED", "SCHEDULED"].includes(item.status);
+    const dayOf = (item) => new Date(item.appointment_date);
+    const todayCount = appointments.filter((item) => isActive(item) && dayOf(item).toDateString() === now.toDateString()).length;
+    const weekCount = appointments.filter((item) => isActive(item) && dayOf(item) < new Date(startOfToday.getTime() + 7 * dayMs)).length;
+    const pendingCount = appointments.filter((item) => item.status === "PENDING").length;
+    const urgentCount = appointments.filter((item) => item.needs_decision).length;
+    const statusLabels = { PENDING: "Pending", CONFIRMED: "Confirmed", SCHEDULED: "Scheduled", COMPLETED: "Completed", CANCELLED: "Cancelled", REJECTED: "Declined" };
+
+    workspaceContent.innerHTML = `
+    ${pageHeading("BRANCH APPOINTMENTS", `${data.branch_name || "Branch"} schedule.`, "Today's and upcoming appointments across your branch's dietitians.")}
+    <div data-message class="workspace-message" hidden></div>
+    <div class="admin-stat-grid">
+      <section class="admin-stat"><span>Today</span><strong>${todayCount}</strong></section>
+      <section class="admin-stat"><span>Next 7 days</span><strong>${weekCount}</strong></section>
+      <section class="admin-stat"><span>Pending requests</span><strong>${pendingCount}</strong></section>
+      <section class="admin-stat${urgentCount ? " branch-stat-urgent" : ""}"><span>Need a decision (next 48h)</span><strong>${urgentCount}</strong></section>
+    </div>
+    ${urgentCount ? `<p class="branch-urgent-note" role="status">${urgentCount} request${urgentCount === 1 ? " is" : "s are"} for a visit in the next 48 hours and still waiting for the dietitian to confirm or decline.</p>` : ""}
+    <section class="content-panel">
+      <form class="branch-schedule-filters" aria-label="Filter appointments">
+        <label>Period
+          <select class="text-input" name="range">
+            <option value="today">Today</option>
+            <option value="week" selected>Next 7 days</option>
+            <option value="all">All upcoming</option>
+          </select>
+        </label>
+        <label>Dietitian
+          <select class="text-input" name="dietitian">
+            <option value="">All dietitians</option>
+            ${(data.dietitians || []).map((d) => `<option value="${escapeHtml(d.dietitian_id)}">${escapeHtml(d.full_name)}</option>`).join("")}
+          </select>
+        </label>
+        <label>Status
+          <select class="text-input" name="status">
+            <option value="">All statuses</option>
+            <option value="NEEDS_DECISION">Needs a decision</option>
+            <option value="PENDING">Pending</option>
+            <option value="CONFIRMED">Confirmed</option>
+            <option value="INACTIVE">Cancelled or declined</option>
+          </select>
+        </label>
+        <button class="button button-small" type="button" data-refresh-schedule>Refresh</button>
+      </form>
+      <div data-branch-schedule aria-live="polite"></div>
+    </section>`;
+
+    const form = workspaceContent.querySelector(".branch-schedule-filters");
+    const list = workspaceContent.querySelector("[data-branch-schedule]");
+    const renderList = () => {
+        const range = form.range.value;
+        const dietitian = form.dietitian.value;
+        const status = form.status.value;
+        const end = range === "today" ? new Date(startOfToday.getTime() + dayMs) : range === "week" ? new Date(startOfToday.getTime() + 7 * dayMs) : null;
+        const rows = appointments.filter((item) => {
+            const when = dayOf(item);
+            if (end && when >= end) return false;
+            if (dietitian && item.dietitian_id !== dietitian) return false;
+            if (status === "NEEDS_DECISION") return item.needs_decision;
+            if (status === "CONFIRMED") return ["CONFIRMED", "SCHEDULED"].includes(item.status);
+            if (status === "INACTIVE") return ["CANCELLED", "REJECTED"].includes(item.status);
+            return !status || item.status === status;
+        });
+        if (!rows.length) {
+            list.innerHTML = '<p class="empty-state">No appointments match these filters.</p>';
+            return;
+        }
+        const days = new Map();
+        rows.forEach((item) => {
+            const key = dayOf(item).toDateString();
+            if (!days.has(key)) days.set(key, []);
+            days.get(key).push(item);
+        });
+        const dayHeading = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
+        const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+        list.innerHTML = [...days.values()].map((items) => {
+            const first = dayOf(items[0]);
+            const label = first.toDateString() === now.toDateString() ? `Today · ${dayHeading.format(first)}` : dayHeading.format(first);
+            return `<h3 class="branch-schedule-day">${escapeHtml(label)} <span>${items.length} appointment${items.length === 1 ? "" : "s"}</span></h3>
+            <div class="admin-table-wrap"><table class="admin-data-table branch-schedule-table">
+              <thead><tr><th scope="col">Time</th><th scope="col">Patient</th><th scope="col">Dietitian</th><th scope="col">Type</th><th scope="col">Status</th></tr></thead>
+              <tbody>${items.map((item) => {
+                  const virtual = [item.appointment_type, item.consultation_type, item.visit_type].some((value) => String(value || "").toUpperCase() === "VIRTUAL");
+                  return `<tr${item.needs_decision ? ' class="needs-decision"' : ""}>
+                    <td>${escapeHtml(time.format(dayOf(item)))}${item.duration ? `<span class="branch-schedule-duration">${escapeHtml(item.duration)} min</span>` : ""}</td>
+                    <td>${escapeHtml(item.patient_name)}</td>
+                    <td>${escapeHtml(item.dietitian_name)}</td>
+                    <td>${virtual ? "Virtual" : "In person"}</td>
+                    <td><span class="appointment-status status-${escapeHtml(item.status.toLowerCase())}">${escapeHtml(statusLabels[item.status] || item.status)}</span>${item.needs_decision ? '<span class="branch-needs-decision">Needs decision</span>' : ""}</td>
+                  </tr>`;
+              }).join("")}</tbody>
+            </table></div>`;
+        }).join("");
+    };
+    form.addEventListener("change", renderList);
+    form.addEventListener("submit", (event) => event.preventDefault());
+    form.querySelector("[data-refresh-schedule]").addEventListener("click", () => renderBranchAppointments());
+    renderList();
 }
 
 async function renderAdminReports() {

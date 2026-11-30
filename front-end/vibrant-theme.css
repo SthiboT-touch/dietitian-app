@@ -754,3 +754,33 @@ html[data-theme="dark"] body .appointment-reminder button.button-primary:hover:n
     background: linear-gradient(115deg, #00a98b, #2f80ed) !important;
     color: #fff !important;
 }
+html[data-theme="dark"] .branch-schedule-table tr.needs-decision td,
+html[data-theme="dark"] .admin-stat.branch-stat-urgent,
+html[data-theme="dark"] .branch-urgent-note {
+    background: #3a2c14 !important;
+    color: #fde7c2 !important;
+}
+html[data-theme="dark"] .branch-schedule-day span,
+html[data-theme="dark"] .branch-schedule-duration {
+    color: #aab6af !important;
+}
+html[data-theme="dark"] .workspace-content .admin-data-table th {
+    background: #2f363c !important;
+    color: #d7e3dc !important;
+}
+html[data-theme="dark"] .branch-schedule-table .appointment-status {
+    background: #3b4248 !important;
+    color: #e5ece8 !important;
+}
+html[data-theme="dark"] .branch-schedule-table .appointment-status.status-pending {
+    background: #4a3d1f !important;
+    color: #fde7c2 !important;
+}
+html[data-theme="dark"] .branch-schedule-table .appointment-status.status-confirmed {
+    background: #1d3a30 !important;
+    color: #a7f3d0 !important;
+}
+html[data-theme="dark"] .branch-schedule-table .branch-needs-decision {
+    background: #f59e0b !important;
+    color: #1f1503 !important;
+}
