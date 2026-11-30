@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
@@ -764,6 +765,63 @@ def test_chat_model_uses_bounded_context_and_response_length():
     options = model_factory.call_args.kwargs
     assert options["num_ctx"] == 4096
     assert options["num_predict"] == 256
+
+
+def test_gemini_provider_builds_gemini_model(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test-model")
+    with patch("langchain_google_genai.ChatGoogleGenerativeAI") as model_factory:
+        ai._create_chat_model(output_format="json")
+
+    options = model_factory.call_args.kwargs
+    assert options["model"] == "gemini-test-model"
+    assert options["google_api_key"] == "test-key"
+    assert options["response_mime_type"] == "application/json"
+
+
+def test_gemini_provider_without_key_fails_cleanly(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        ai._create_chat_model()
+
+
+def test_azure_provider_builds_openai_model_from_foundry_endpoint(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "azure")
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv(
+        "AZURE_OPENAI_ENDPOINT",
+        "https://example-resource.services.ai.azure.com/openai/v1/responses",
+    )
+    monkeypatch.setenv("AZURE_OPENAI_DEPLOYMENT", "gpt-5-mini")
+    with patch("langchain_openai.ChatOpenAI") as model_factory:
+        ai._create_chat_model(output_format="json")
+
+    options = model_factory.call_args.kwargs
+    assert options["base_url"] == "https://example-resource.services.ai.azure.com/openai/v1/"
+    assert options["model"] == "gpt-5-mini"
+    assert options["api_key"] == "test-key"
+    assert options["model_kwargs"] == {"response_format": {"type": "json_object"}}
+
+
+def test_azure_provider_without_key_fails_cleanly(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "azure")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example-resource.services.ai.azure.com")
+    with pytest.raises(ValueError, match="AZURE_OPENAI_API_KEY"):
+        ai._create_chat_model()
+
+
+def test_gemini_plan_errors_return_503(monkeypatch):
+    from google.genai.errors import APIError
+
+    class FailingModel:
+        def invoke(self, *args, **kwargs):
+            raise APIError(429, {"error": {"message": "quota"}})
+
+    monkeypatch.setattr(ai, "_create_chat_model", lambda **kwargs: RunnableLambda(FailingModel().invoke))
+    with pytest.raises(HTTPException) as error:
+        ai.generate_llama_plan("Lower blood pressure")
+    assert error.value.status_code == 503
 
 
 def test_chat_agent_is_reused_between_requests():

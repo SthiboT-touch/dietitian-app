@@ -1,6 +1,9 @@
-"""NutriCare automated nutrition workflows built with LangGraph and local Ollama models.
+"""NutriCare automated nutrition workflows built with LangGraph.
 
-Generated suggestions support dietitian review; they are not clinical approval.
+AI_PROVIDER selects the model backend: "ollama" (local, the default), "gemini"
+(Google Gemini API; needs GEMINI_API_KEY) or "azure" (an Azure OpenAI / Foundry
+deployment; needs AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_API_KEY). Generated
+suggestions support dietitian review; they are not clinical approval.
 """
 
 import json
@@ -12,14 +15,12 @@ from functools import lru_cache
 from fastapi import APIRouter, HTTPException, Depends, Header
 from typing import Any, List, Optional, TypedDict
 import httpx
-from langchain.agents import create_agent
-from langchain_core.exceptions import OutputParserException
+from langchain_core.exceptions import ModelError, OutputParserException
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import tool
 from langchain_ollama import ChatOllama
-from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 from ollama import RequestError, ResponseError
 import database
@@ -35,11 +36,73 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
-def _response_cache_key(workflow, payload):
-    return response_cache.key({
-        "version": 1, "workflow": workflow, "payload": payload,
+# langchain.agents and langgraph load native extensions (e.g. ormsgpack) that
+# OS application-control policies can block. They are imported only when an AI
+# workflow is first built, so the rest of the app can start without them.
+def create_agent(**kwargs):
+    from langchain.agents import create_agent as _create_agent
+
+    return _create_agent(**kwargs)
+
+
+def _ai_provider() -> str:
+    provider = os.getenv("AI_PROVIDER", "ollama").strip().lower() or "ollama"
+    if provider not in {"ollama", "gemini", "azure"}:
+        raise ValueError(f"Unsupported AI_PROVIDER: {provider}")
+    return provider
+
+
+def _azure_base_url() -> str:
+    """Accept the endpoint as Foundry shows it and reduce it to the .../openai/v1/ base."""
+    endpoint = os.getenv("AZURE_OPENAI_ENDPOINT", "").strip()
+    if not endpoint:
+        raise ValueError("AZURE_OPENAI_ENDPOINT is not set")
+    match = re.match(r"(https://[^/]+)", endpoint)
+    if not match:
+        raise ValueError("AZURE_OPENAI_ENDPOINT must start with https://")
+    return match.group(1) + "/openai/v1/"
+
+
+def _provider_settings() -> dict:
+    provider = _ai_provider()
+    if provider == "gemini":
+        return {"provider": "gemini", "model": os.getenv("GEMINI_MODEL", "gemini-flash-latest")}
+    if provider == "azure":
+        return {
+            "provider": "azure",
+            "model": os.getenv("AZURE_OPENAI_DEPLOYMENT", "gpt-5-mini"),
+            "endpoint": os.getenv("AZURE_OPENAI_ENDPOINT", ""),
+            "reasoning_effort": os.getenv("AZURE_OPENAI_REASONING_EFFORT", "low"),
+        }
+    return {
+        "provider": "ollama",
         "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
         "base_url": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
+    }
+
+
+def _provider_errors() -> tuple:
+    """Errors that mean the model backend failed, for either provider."""
+    errors = [httpx.HTTPError, RequestError, ResponseError, ModelError]
+    try:
+        from google.genai.errors import APIError
+        from langchain_google_genai._common import GoogleGenerativeAIError
+
+        errors += [APIError, GoogleGenerativeAIError]
+    except ImportError:
+        pass
+    try:
+        from openai import APIError as OpenAIAPIError
+
+        errors.append(OpenAIAPIError)
+    except ImportError:
+        pass
+    return tuple(errors)
+
+
+def _response_cache_key(workflow, payload):
+    return response_cache.key({
+        "version": 2, "workflow": workflow, "payload": payload, **_provider_settings(),
     })
 
 
@@ -85,8 +148,13 @@ class ReviewWorkflowState(TypedDict, total=False):
     recommendation: dict
 
 
-def _create_chat_model(output_format: Optional[str] = None) -> ChatOllama:
-    """Use the same Ollama settings for chat and structured plan requests."""
+def _create_chat_model(output_format: Optional[str] = None, long_context: bool = False):
+    """Build the configured provider's model for chat and structured plan requests."""
+    provider = _ai_provider()
+    if provider == "gemini":
+        return _create_gemini_model(output_format, long_context)
+    if provider == "azure":
+        return _create_azure_model(output_format, long_context)
     model_options = {
         "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
         "base_url": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/"),
@@ -94,11 +162,54 @@ def _create_chat_model(output_format: Optional[str] = None) -> ChatOllama:
         "client_kwargs": {"timeout": config.OLLAMA_REQUEST_TIMEOUT_SECONDS},
     }
     if output_format is None:
-        model_options["num_ctx"] = 4096
-        model_options["num_predict"] = 256
+        model_options["num_ctx"] = 16384 if long_context else 4096
+        model_options["num_predict"] = 768 if long_context else 256
     if output_format is not None:
         model_options["format"] = output_format
     return ChatOllama(**model_options)
+
+
+def _create_gemini_model(output_format: Optional[str], long_context: bool):
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("GEMINI_API_KEY is not set")
+    model_options = {
+        "model": os.getenv("GEMINI_MODEL", "gemini-flash-latest"),
+        "google_api_key": api_key,
+        "timeout": config.GEMINI_REQUEST_TIMEOUT_SECONDS,
+        "max_retries": 2,
+        # Gemini counts its internal reasoning against this limit, so it is set well
+        # above the visible answer length; the prompts themselves ask for brevity.
+        "max_output_tokens": 4096 if long_context else 2048,
+    }
+    if output_format == "json":
+        model_options["response_mime_type"] = "application/json"
+    return ChatGoogleGenerativeAI(**model_options)
+
+
+def _create_azure_model(output_format: Optional[str], long_context: bool):
+    """An Azure OpenAI / Foundry deployment through its OpenAI-compatible v1 API."""
+    from langchain_openai import ChatOpenAI
+
+    api_key = os.getenv("AZURE_OPENAI_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("AZURE_OPENAI_API_KEY is not set")
+    model_options = {
+        "model": os.getenv("AZURE_OPENAI_DEPLOYMENT", "gpt-5-mini"),
+        "base_url": _azure_base_url(),
+        "api_key": api_key,
+        "timeout": config.AZURE_OPENAI_REQUEST_TIMEOUT_SECONDS,
+        "max_retries": 2,
+        # GPT-5 models reason before answering; lower effort answers faster.
+        "reasoning_effort": os.getenv("AZURE_OPENAI_REASONING_EFFORT", "low"),
+        # Reasoning tokens count against this limit, so it sits well above the answer length.
+        "max_tokens": 6000 if long_context else 4000,
+    }
+    if output_format == "json":
+        model_options["model_kwargs"] = {"response_format": {"type": "json_object"}}
+    return ChatOpenAI(**model_options)
 
 
 def generate_llama_plan(dietary_goal: str, client_profile: Optional[dict] = None) -> List[str]:
@@ -149,17 +260,16 @@ def generate_llama_plan(dietary_goal: str, client_profile: Optional[dict] = None
             raise ValueError("The model returned an invalid plan")
         return plan
     except (
-        httpx.HTTPError,
-        RequestError,
-        ResponseError,
+        *_provider_errors(),
         OutputParserException,
         TimeoutError,
         TypeError,
         ValueError,
     ) as exc:
+        logger.error("AI plan request failed (error_type=%s)", type(exc).__name__)
         raise HTTPException(
             status_code=503,
-            detail="Llama service unavailable or returned an invalid response. Check Ollama and the configured model.",
+            detail="AI service unavailable or returned an invalid response. Check the AI provider settings.",
         ) from exc
 
 
@@ -274,9 +384,7 @@ def _reply_with_chat_agent(state: ChatWorkflowState) -> dict:
                 response_cache.put(cache_key, reply)
             return reply
     except (
-        httpx.HTTPError,
-        RequestError,
-        ResponseError,
+        *_provider_errors(),
         OutputParserException,
         TimeoutError,
         IndexError,
@@ -308,6 +416,8 @@ def _persist_chat_turn(state: ChatWorkflowState) -> dict:
 
 @lru_cache(maxsize=1)
 def _create_chat_workflow():
+    from langgraph.graph import END, START, StateGraph
+
     workflow = StateGraph(ChatWorkflowState)
     workflow.add_node("load_history", _load_chat_history)
     workflow.add_node("greeting_reply", _reply_to_greeting)
@@ -381,6 +491,11 @@ def _create_chat_agent(role: str):
         "Provide practical, general guidance focused on food, hydration, meal timing, workout recovery, "
         "exercise habits, and healthy routines. Keep it brief, supportive, and actionable. "
         "Answer the latest message directly in natural language; do not return JSON or repeat the user's input. "
+        "Structure answers so they are easy to scan: open with one or two plain sentences that directly answer the question; "
+        "when there are several ideas or steps, follow with a short list of at most five items, each starting with '- ' "
+        "(or '1. ' for ordered steps) and a few words in **bold** naming the idea; when useful, end with one line starting "
+        "'**Tip:**'. Use a '### ' heading only to separate two clearly different parts of a longer answer. "
+        "Do not use tables, code blocks or emojis. Short conversational replies need no list. "
         "When the latest message is only a greeting or a greeting plus a social question, respond warmly and briefly "
         "to the greeting. Do not answer with details from earlier nutrition questions unless the user asks for them again. "
         "Use earlier conversation details only when they are relevant to the latest message. "
@@ -400,10 +515,7 @@ def _create_chat_agent(role: str):
         "Never diagnose a medical condition or prescribe treatment. If the user has medical concerns, "
         "encourage them to consult a licensed dietitian or healthcare professional."
     )
-    model = _create_chat_model()
-    if role == "patient_dietitian":
-        model.num_ctx = 16384
-        model.num_predict = 768
+    model = _create_chat_model(long_context=True) if role == "patient_dietitian" else _create_chat_model()
     return create_agent(
         model=model,
         tools=[search_food_catalog],
@@ -519,6 +631,8 @@ def _persist_recommendation_node(state: PlanWorkflowState) -> dict:
 
 @lru_cache(maxsize=1)
 def _create_plan_workflow():
+    from langgraph.graph import END, START, StateGraph
+
     workflow = StateGraph(PlanWorkflowState)
     workflow.add_node("load_client_context", _load_plan_context)
     workflow.add_node("generate_plan", _generate_plan_node)
@@ -569,6 +683,8 @@ def _apply_recommendation_review(state: ReviewWorkflowState) -> dict:
 
 @lru_cache(maxsize=1)
 def _create_review_workflow():
+    from langgraph.graph import END, START, StateGraph
+
     workflow = StateGraph(ReviewWorkflowState)
     workflow.add_node("apply_dietitian_review", _apply_recommendation_review)
     workflow.add_edge(START, "apply_dietitian_review")

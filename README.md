@@ -45,6 +45,38 @@ need `python back-end/migrations/apply_016_guest_support.py` after migration 015
 
 ## Run the nutrition AI
 
+The AI backend is chosen with `AI_PROVIDER`:
+
+- `ollama` (default): a local Ollama model, configured with `OLLAMA_BASE_URL` and `OLLAMA_MODEL`.
+- `gemini`: the Google Gemini API. Set these in `.env`:
+
+  ```
+  AI_PROVIDER=gemini
+  GEMINI_API_KEY=<your key from https://aistudio.google.com/apikey>
+  GEMINI_MODEL=gemini-flash-latest
+  GEMINI_TIMEOUT=60
+  ```
+
+- `azure`: an Azure OpenAI deployment in Microsoft Foundry (for example `gpt-5-mini`).
+  Copy the endpoint and key from the deployment's **Details** page into `.env`:
+
+  ```
+  AI_PROVIDER=azure
+  AZURE_OPENAI_ENDPOINT=https://<resource>.services.ai.azure.com/openai/v1/
+  AZURE_OPENAI_API_KEY=<key from the Details page>
+  AZURE_OPENAI_DEPLOYMENT=gpt-5-mini
+  AZURE_OPENAI_REASONING_EFFORT=low
+  ```
+
+  The endpoint may be pasted exactly as Foundry shows it; only the host is used.
+  `AZURE_OPENAI_REASONING_EFFORT` can be `minimal`, `low`, `medium` or `high`
+  (lower is faster).
+
+With Gemini or Azure, chat messages, patient records sent to the assistant, and plan
+requests are processed by that cloud service, not on this machine. Only use real
+patient data under an agreement that permits it. Optional semantic reranking
+(`NUTRICARE_RAG_SEMANTIC=1`) still uses Ollama embeddings.
+
 AI responses use a bounded, process-local cache (five minutes, up to 128 entries
 by default). Exact repeats can reuse successful chat answers and generated plan
 drafts. Keys include the authenticated user/patient scope, effective conversation,

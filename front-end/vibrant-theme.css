@@ -602,6 +602,67 @@ html[data-theme="dark"] .workspace-content [data-fixed-theme="light"] .chat-form
     border-color: #096b65 !important;
     color: #fff !important;
 }
+/* The Nutrition Coach window keeps its light messenger look in dark mode. */
+html[data-theme="dark"] .workspace-content .coach-window .coach-thread {
+    background-color: #fafbf7 !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-header {
+    background: linear-gradient(180deg, #f6faf3, #fff) !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-thread .chat-bubble.user {
+    background: #1f6b4a !important;
+    border-color: #1f6b4a !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-thread .chat-bubble.user * {
+    color: #fff !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-thread .chat-bubble.assistant {
+    background: #fff !important;
+    border-color: #e3e9dd !important;
+}
+html[data-theme="dark"] .workspace-content [data-fixed-theme="light"] .coach-avatar,
+html[data-theme="dark"] .workspace-content [data-fixed-theme="light"] .coach-avatar * {
+    color: #fff !important;
+}
+html[data-theme="dark"] .workspace-content [data-fixed-theme="light"] .chat-body li::marker {
+    color: #1f6b4a !important;
+}
+html[data-theme="dark"] .workspace-content [data-fixed-theme="light"] .chat-body .chat-tip {
+    border-left: 3px solid #1f6b4a !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-status-dot {
+    background: #2fb36b !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-send {
+    background: #1f6b4a !important;
+    border: 0 !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-send,
+html[data-theme="dark"] .workspace-content .coach-window .coach-send * {
+    color: #fff !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-header-link {
+    background: #fff !important;
+    border: 1px solid #d6e2cf !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-header-link,
+html[data-theme="dark"] .workspace-content .coach-window .coach-header-link * {
+    color: #1f6b4a !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-chips .assistant-topic {
+    border-radius: 999px !important;
+}
+html[data-theme="dark"] body .workspace-content .coach-window button.coach-send:hover:not(:disabled) {
+    background: #18573c !important;
+}
+html[data-theme="dark"] body .workspace-content .coach-window button.coach-header-link:hover:not(:disabled),
+html[data-theme="dark"] body .workspace-content .coach-window button.assistant-topic:hover:not(:disabled) {
+    background: #f0f3ea !important;
+}
+html[data-theme="dark"] .workspace-content .coach-window .coach-composer textarea {
+    background: #f7f9f4 !important;
+    border-color: #d8e0d2 !important;
+}
 html[data-theme="dark"] body button:not(.nav-item) {
     background: #555b62 !important;
     border: 1px solid #6c737b !important;

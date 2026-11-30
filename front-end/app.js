@@ -1113,6 +1113,110 @@ async function renderAIWorkspace(activePanel = "coach", clientId = "") {
     }
 }
 
+// AI replies use a small Markdown subset (paragraphs, "- " / "1. " lists, "### " headings,
+// **bold**). Text is escaped first, so only these tags can ever reach the page.
+function formatAIReply(text) {
+    const inline = (line) => escapeHtml(line).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    const blocks = [];
+    let list = null;
+    let paragraph = [];
+    const flushParagraph = () => {
+        if (paragraph.length) blocks.push(`<p>${paragraph.join("<br>")}</p>`);
+        paragraph = [];
+    };
+    const flushList = () => {
+        if (list) blocks.push(`<${list.tag}>${list.items.map((item) => `<li>${item}</li>`).join("")}</${list.tag}>`);
+        list = null;
+    };
+    for (const rawLine of String(text || "").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        const bullet = line.match(/^[-*•]\s+(.*)$/);
+        const numbered = line.match(/^\d+[.)]\s+(.*)$/);
+        const heading = line.match(/^#{1,6}\s+(.*)$/);
+        if (!line) {
+            flushParagraph();
+            flushList();
+        } else if (bullet || numbered) {
+            flushParagraph();
+            const tag = bullet ? "ul" : "ol";
+            if (list && list.tag !== tag) flushList();
+            if (!list) list = { tag, items: [] };
+            list.items.push(inline((bullet || numbered)[1]));
+        } else if (heading) {
+            flushParagraph();
+            flushList();
+            blocks.push(`<h4>${inline(heading[1].replace(/\*\*/g, ""))}</h4>`);
+        } else {
+            flushList();
+            const tip = line.match(/^\*\*(Tip|Note):?\*\*:?\s*(.*)$/i);
+            if (tip) {
+                flushParagraph();
+                blocks.push(`<p class="chat-tip"><strong>${escapeHtml(tip[1])}:</strong> ${inline(tip[2])}</p>`);
+            } else {
+                paragraph.push(inline(line));
+            }
+        }
+    }
+    flushParagraph();
+    flushList();
+    return blocks.join("");
+}
+
+const COACH_AVATAR = `<span class="coach-avatar" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/></svg></span>`;
+
+function chatBubbleMarkup(role, content, assistantLabel) {
+    const isAssistant = role === "assistant";
+    return `<div class="chat-row ${isAssistant ? "assistant" : "user"}">
+      ${isAssistant ? COACH_AVATAR : ""}
+      <div class="chat-bubble ${isAssistant ? "assistant" : "user"}">
+        <span class="chat-author">${escapeHtml(isAssistant ? assistantLabel : "You")}</span>
+        ${isAssistant ? `<div class="chat-body">${formatAIReply(content)}</div>` : `<p>${escapeHtml(content)}</p>`}
+      </div>
+    </div>`;
+}
+
+function chatTypingMarkup(label) {
+    return `<div class="chat-row assistant chat-typing" role="status">
+      ${COACH_AVATAR}
+      <div class="chat-bubble assistant">
+        <span class="chat-author">${escapeHtml(label)}</span>
+        <span class="chat-typing-row"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>Thinking about your question…</span>
+      </div>
+    </div>`;
+}
+
+function scrollChatToEnd(thread) {
+    if (thread) thread.scrollTop = thread.scrollHeight;
+}
+
+// Show the question and a thinking indicator at once, while the reply loads.
+// The returned function clears the indicator; on failure it also removes the
+// unanswered question (the text stays in the input so it can be resent).
+function showPendingChatTurn(thread, message, assistantLabel) {
+    thread.insertAdjacentHTML(
+        "beforeend",
+        chatBubbleMarkup("user", message).replace('class="chat-row user"', 'class="chat-row user chat-pending"') +
+            chatTypingMarkup(assistantLabel),
+    );
+    thread.setAttribute("aria-busy", "true");
+    scrollChatToEnd(thread);
+    return (failed = false) => {
+        thread.querySelector(".chat-typing")?.remove();
+        if (failed) thread.querySelector(".chat-pending")?.remove();
+        thread.removeAttribute("aria-busy");
+    };
+}
+
+// Enter sends, Shift+Enter adds a new line.
+function submitOnEnter(textarea) {
+    textarea.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            textarea.form.requestSubmit();
+        }
+    });
+}
+
 async function renderPatientAgent(initialClientId = "") {
     const panel = document.querySelector("#aiWorkspacePanel");
     const patients = await request(`/api/v1/clients?dietitian_id=${encodeURIComponent(currentUser.id)}`);
@@ -1158,25 +1262,40 @@ async function renderPatientAgent(initialClientId = "") {
               <details><summary>Information available to the assistant</summary>${facts.concat("clinician_profile").map((key) => `<h3>${escapeHtml(key.replaceAll("_", " "))}</h3><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHtml(JSON.stringify(context[key] || [], null, 2))}</pre>`).join("")}</details>
               <p class="document-hint">The assistant uses these patient records and your guidance; it does not search the reference library. Suggestions are drafts for clinical review.</p>
               <div class="chat-thread" id="patientAgentThread" aria-live="polite"></div>
-              <form id="patientAgentQuestion" class="form-grid"><div class="form-field full-width"><label for="patientAgentInput">Ask about this patient</label><textarea class="text-input" id="patientAgentInput" required maxlength="4000" placeholder="Based on the recorded conditions and my guidance, suggest nutrition priorities and identify missing information."></textarea></div><div class="form-actions"><button class="button button-primary" type="submit">Ask patient assistant</button></div></form>
+              <form id="patientAgentQuestion" class="form-grid"><div class="form-field full-width"><label for="patientAgentInput">Ask about this patient</label><textarea class="text-input" id="patientAgentInput" required maxlength="4000" placeholder="Based on the recorded conditions and my guidance, suggest nutrition priorities and identify missing information."></textarea><p class="chat-hint">Press Enter to send, Shift+Enter for a new line.</p></div><div class="form-actions"><button class="button button-primary" type="submit">Ask patient assistant</button></div></form>
             </section>`;
             workspace.hidden = false;
+            const assistantLabel = "Patient assistant · draft for review";
+            submitOnEnter(workspace.querySelector("#patientAgentInput"));
             workspace.querySelector("form").addEventListener("submit", async (questionEvent) => {
                 questionEvent.preventDefault();
                 const input = workspace.querySelector("#patientAgentInput");
                 const message = input.value.trim();
                 if (!message || activePatient !== patientId) return;
                 const send = questionEvent.currentTarget.querySelector("button");
+                if (send.disabled) return;
+                const thread = workspace.querySelector("#patientAgentThread");
                 send.disabled = true;
+                input.readOnly = true;
+                const finishPending = showPendingChatTurn(thread, message, assistantLabel);
+                let failed = false;
                 try {
                     const response = await request(`/api/v1/ai/patients/${encodeURIComponent(patientId)}/chat`, {
                         method: "POST", body: JSON.stringify({ message }),
                     });
                     if (activePatient !== patientId || activationVersion !== version) return;
-                    workspace.querySelector("#patientAgentThread").innerHTML = response.messages.map((turn) => `<div class="chat-bubble ${turn.role === "assistant" ? "assistant" : "user"}"><strong>${turn.role === "assistant" ? "Patient assistant · draft for review" : "You"}</strong><p style="white-space:pre-wrap">${escapeHtml(turn.content)}</p></div>`).join("");
+                    thread.innerHTML = response.messages.map((turn) => chatBubbleMarkup(turn.role, turn.content, assistantLabel)).join("");
+                    scrollChatToEnd(thread);
                     input.value = "";
-                } catch (error) { showWorkspaceMessage(error.message, true); }
-                finally { send.disabled = false; }
+                } catch (error) {
+                    failed = true;
+                    showWorkspaceMessage(error.message, true);
+                } finally {
+                    finishPending(failed);
+                    send.disabled = false;
+                    input.readOnly = false;
+                    input.focus();
+                }
             });
         } catch (error) { showWorkspaceMessage(error.message, true); }
         finally { button.disabled = false; patientSelect.disabled = false; guidance.disabled = false; }
@@ -1187,51 +1306,62 @@ async function renderAIChat() {
     const userId = currentUser ? currentUser.id : "guest-user";
     const role = currentUser ? currentUser.type : "client";
     const panel = document.querySelector("#aiWorkspacePanel");
-    panel.innerHTML = '<p class="loading-copy">Loading your conversation...</p>';
+    panel.innerHTML = `<p class="loading-copy" role="status"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>Loading your conversation…</p>`;
     const conversation = await request(
         `/api/v1/ai/chat?user_id=${encodeURIComponent(userId)}&role=${encodeURIComponent(role)}`,
     );
     const messages = conversation.messages || [];
     panel.innerHTML = `
-    <section class="assistant-topics" data-fixed-theme="light" aria-label="Nutrition assistant topics">
-      <div class="assistant-topics-heading"><span class="eyebrow eyebrow-green">AUTOMATED NUTRITION ASSISTANT</span><span>Choose a starting point or ask anything</span></div>
-      <div class="assistant-topic-list">
-        <button class="assistant-topic is-primary" data-topic="ask" type="button">Ask a question</button>
-        <button class="assistant-topic" data-topic="recipe" type="button">Recipe Ideas</button>
-        <button class="assistant-topic" data-topic="food" type="button">Food Questions</button>
-        <button class="assistant-topic" data-topic="meal-plan" type="button">Meal Plan Help</button>
-        <button class="assistant-topic" data-topic="hydration" type="button">Hydration</button>
-        <button class="assistant-topic" data-topic="timing" type="button">Meal Timing</button>
-        <button class="assistant-topic" data-topic="activity" type="button">Activity &amp; Workouts</button>
-        <button class="assistant-topic" data-topic="habits" type="button">Healthy Habits</button>
-        <button class="assistant-topic" data-topic="medical" type="button">Health Conditions</button>
-        <button class="assistant-topic" data-topic="lifeStage" type="button">Life Stages</button>
-        <button class="assistant-topic" data-topic="preferences" type="button">Food Preferences &amp; Budget</button>
-        <button class="assistant-topic" data-ai-recommendations type="button">${role === "client" ? "My Recommendations" : "Review Recommendations"}</button>
-      </div>
-    </section>
-    <section class="content-panel chat-panel" data-fixed-theme="light">
-      ${role === "dietitian" ? '<p class="document-hint">Ask a general nutrition question here. To use a patient’s records and your clinical guidance, open the Patient Assistant tab.</p>' : ""}
-      <div class="chat-thread">
-        ${messages
-            .map(
-                (message) => `
-          <div class="chat-bubble ${message.role === "assistant" ? "assistant" : "user"}">
-            <strong>${message.role === "assistant" ? "Nutrition Coach" : "You"}</strong>
-            <p>${escapeHtml(message.content)}</p>
-          </div>
-        `,
-            )
-            .join("")}
-      </div>
-      <form id="aiChatForm" class="chat-form">
-        <textarea id="aiChatInput" name="message" placeholder="Ask about nutrition, health conditions, food access, life stages, preferences, or daily routines..." required></textarea>
-        <div class="form-actions"><button class="button button-primary" type="submit">Send <span class="button-arrow" aria-hidden="true">&#8594;</span></button></div>
-      </form>
+    <section class="coach-window" data-fixed-theme="light" aria-label="Nutrition Coach chat">
+      <header class="coach-header">
+        ${COACH_AVATAR}
+        <div class="coach-identity">
+          <strong class="coach-name">Nutrition Coach</strong>
+          <span class="coach-status"><span class="coach-status-dot" aria-hidden="true"></span><span data-coach-status>Online · general nutrition guidance</span></span>
+        </div>
+        <button class="coach-header-link" data-ai-recommendations type="button">${role === "client" ? "My recommendations" : "Review recommendations"} <span aria-hidden="true">&#8594;</span></button>
+      </header>
+      ${role === "dietitian" ? '<p class="coach-notice">Ask a general nutrition question here. To use a patient’s records and your clinical guidance, open the Patient Assistant tab.</p>' : ""}
+      <div class="chat-thread coach-thread" id="aiChatThread" aria-live="polite"></div>
+      <footer class="coach-footer">
+        <div class="coach-chips" aria-label="Suggested topics">
+          <button class="assistant-topic" data-topic="recipe" type="button">Recipe ideas</button>
+          <button class="assistant-topic" data-topic="food" type="button">Food questions</button>
+          <button class="assistant-topic" data-topic="meal-plan" type="button">Meal plan help</button>
+          <button class="assistant-topic" data-topic="hydration" type="button">Hydration</button>
+          <button class="assistant-topic" data-topic="timing" type="button">Meal timing</button>
+          <button class="assistant-topic" data-topic="activity" type="button">Activity &amp; workouts</button>
+          <button class="assistant-topic" data-topic="habits" type="button">Healthy habits</button>
+          <button class="assistant-topic" data-topic="medical" type="button">Health conditions</button>
+          <button class="assistant-topic" data-topic="lifeStage" type="button">Life stages</button>
+          <button class="assistant-topic" data-topic="preferences" type="button">Preferences &amp; budget</button>
+        </div>
+        <form id="aiChatForm" class="chat-form coach-composer">
+          <textarea id="aiChatInput" name="message" rows="1" aria-label="Your question" placeholder="Ask about food, health, workouts or daily routines…" required></textarea>
+          <button class="coach-send" type="submit" aria-label="Send"><span class="visually-hidden" data-send-label>Send</span><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></button>
+        </form>
+        <p class="chat-hint">Enter to send · Shift+Enter for a new line · General guidance only, not a replacement for your dietitian.</p>
+      </footer>
     </section>
   `;
+    const assistantLabel = "Nutrition Coach";
+    const thread = panel.querySelector("#aiChatThread");
+    // The greeting always opens the thread, like a messenger welcome message.
+    const welcome = `<div class="chat-row assistant">${COACH_AVATAR}<div class="chat-bubble assistant"><span class="chat-author">${assistantLabel}</span><div class="chat-body"><p><strong>Hi! I'm your Nutrition Coach.</strong> Ask me anything about food, hydration, workouts or healthy routines, or tap a topic below to get started.</p><p>I'll reply with a short answer and practical steps you can try.</p></div></div></div>`;
+    const renderThread = (turns) => {
+        thread.innerHTML = welcome + turns.map((turn) => chatBubbleMarkup(turn.role, turn.content, assistantLabel)).join("");
+        scrollChatToEnd(thread);
+    };
+    renderThread(messages);
     const form = document.querySelector("#aiChatForm");
     const input = form.querySelector("#aiChatInput");
+    const status = panel.querySelector("[data-coach-status]");
+    const resizeInput = () => {
+        input.style.height = "auto";
+        input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+    };
+    input.addEventListener("input", resizeInput);
+    submitOnEnter(input);
     const topicPrompts = {
         recipe: "Suggest a simple, balanced recipe using ingredients I have at home.",
         food: "I have a food and nutrition question: ",
@@ -1250,6 +1380,7 @@ async function renderAIChat() {
         button.addEventListener("click", () => {
             input.focus();
             input.value = topicPrompts[button.dataset.topic] || "";
+            resizeInput();
         });
     });
     panel.querySelector("[data-ai-recommendations]").addEventListener("click", () => {
@@ -1258,20 +1389,36 @@ async function renderAIChat() {
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const message = input.value.trim();
-        if (!message) return;
         const button = form.querySelector("button[type=submit]");
+        if (!message || button.disabled) return;
+        const sendLabel = button.querySelector("[data-send-label]");
+        const topics = panel.querySelectorAll("[data-topic]");
         button.disabled = true;
+        sendLabel.textContent = "Sending…";
+        status.textContent = "Typing…";
+        input.readOnly = true;
+        topics.forEach((topic) => (topic.disabled = true));
+        const finishPending = showPendingChatTurn(thread, message, assistantLabel);
+        let failed = false;
         try {
-            await request("/api/v1/ai/chat", {
+            const response = await request("/api/v1/ai/chat", {
                 method: "POST",
                 body: JSON.stringify({ user_id: userId, role, message }),
             });
             input.value = "";
-            await renderAIChat();
+            if (thread.isConnected) renderThread(response.messages || []);
         } catch (error) {
+            failed = true;
             showWorkspaceMessage(error.message, true);
         } finally {
+            finishPending(failed);
             button.disabled = false;
+            sendLabel.textContent = "Send";
+            status.textContent = "Online · general nutrition guidance";
+            input.readOnly = false;
+            resizeInput();
+            topics.forEach((topic) => (topic.disabled = false));
+            if (thread.isConnected) input.focus();
         }
     });
 }
@@ -3480,6 +3627,8 @@ async function generatePlan(event) {
     const values = Object.fromEntries(new FormData(form));
     button.disabled = true;
     button.firstChild.textContent = "Generating... ";
+    const planResult = document.querySelector("#planResult");
+    planResult.innerHTML = `<p class="loading-copy" role="status"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>Drafting a meal plan from the client's profile…</p>`;
     try {
         const result = await request("/api/v1/ai/generate-plan", {
             method: "POST",
@@ -3493,6 +3642,7 @@ async function generatePlan(event) {
       <p class="notice">Saved as pending review. This suggestion has not been approved for a client.</p>`;
         refreshReviewCount();
     } catch (error) {
+        planResult.innerHTML = "";
         showWorkspaceMessage(error.message, true);
     } finally {
         button.disabled = false;
@@ -3507,7 +3657,7 @@ function retrievedSourcesMarkup(references) {
         return `<p class="notice">No local nutrition references were retrieved for this draft. Verify the guidance independently before approving.</p>`;
     return `<details class="review-sources"><summary>Review retrieved references (${sources.length})</summary>
     <p class="stat-caption">These excerpts are supporting context, not verified clinical conclusions. Check the original documents.</p>
-    <ol>${sources.map((ref) => `<li><strong>${escapeHtml(ref.source || "Unknown source")}</strong>${ref.paragraph != null ? ` Â· Paragraph ${escapeHtml(ref.paragraph)}` : ""}<blockquote>${escapeHtml(ref.excerpt || "")}</blockquote></li>`).join("")}</ol>
+    <ol>${sources.map((ref) => `<li><strong>${escapeHtml(ref.source || "Unknown source")}</strong>${ref.paragraph != null ? ` · Paragraph ${escapeHtml(ref.paragraph)}` : ""}<blockquote>${escapeHtml(ref.excerpt || "")}</blockquote></li>`).join("")}</ol>
   </details>`;
 }
 

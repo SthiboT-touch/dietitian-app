@@ -10,7 +10,11 @@ stytch>=13.0.0,<14.0.0
 langchain>=1.0.0,<2.0.0
 langchain-core>=0.3.72,<2.0.0
 langgraph>=1.0.0,<2.0.0
+# Pinned: some ormsgpack builds are blocked by Windows Smart App Control; 1.13.1 loads.
+ormsgpack==1.13.1
 langchain-ollama>=0.3.10,<2.0.0
+langchain-google-genai>=4.0.0,<5.0.0
+langchain-openai>=1.0.0,<2.0.0
 langsmith>=0.14.9,<1.0.0
 
 qrcode>=8.0,<9.0
