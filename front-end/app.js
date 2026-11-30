@@ -1178,6 +1178,21 @@ function bindPatientContextButtons() {
     });
 }
 
+// Confirmed appointments still ahead, how many of them are today, and requests awaiting a decision.
+function upcomingAppointmentCounts(appointments, now = new Date()) {
+    const counts = { upcoming: 0, today: 0, pending: 0 };
+    for (const appointment of Array.isArray(appointments) ? appointments : []) {
+        const when = new Date(appointment.appointment_date);
+        if (Number.isNaN(when.getTime()) || when < now) continue;
+        const status = String(appointment.status || "").toUpperCase();
+        if (status === "PENDING") counts.pending += 1;
+        if (!["CONFIRMED", "SCHEDULED"].includes(status)) continue;
+        counts.upcoming += 1;
+        if (when.toDateString() === now.toDateString()) counts.today += 1;
+    }
+    return counts;
+}
+
 async function renderDietitianDashboard() {
     const registration = await request("/api/v1/dietitians/me/approval");
     const doctorName =
@@ -1207,6 +1222,7 @@ async function renderDietitianDashboard() {
     const appointmentsLoaded = results[1].status === "fulfilled";
     const recommendationsLoaded = results[2].status === "fulfilled";
     const plansLoaded = results[3].status === "fulfilled";
+    const appointmentOutlook = upcomingAppointmentCounts(appointments);
     workspaceContent.innerHTML = `
     <div class="page-heading">
       <div>
@@ -1241,8 +1257,9 @@ async function renderDietitianDashboard() {
       </section>
       <section class="stat-panel">
         <div>
-          <span class="stat-label">Appointments</span>
-          <strong class="stat-number">${appointmentsLoaded ? appointments.length : "—"}</strong>
+          <span class="stat-label">Upcoming Appointments</span>
+          <strong class="stat-number">${appointmentsLoaded ? appointmentOutlook.upcoming : "—"}</strong>
+          ${appointmentsLoaded ? `<span class="stat-caption">${appointmentOutlook.today} today · ${appointmentOutlook.pending} pending request${appointmentOutlook.pending === 1 ? "" : "s"}</span>` : ""}
         </div>
       </section>
       <section class="stat-panel">
