@@ -734,3 +734,23 @@ html[data-theme="dark"] body .appointment-reminder button.appointment-reminder-d
     background: transparent !important;
     color: #f1f5f2 !important;
 }
+html[data-theme="dark"] .appointment-reminder.is-declined {
+    border-left-color: #fb923c;
+}
+html[data-theme="dark"] .appointment-reminder.is-declined .appointment-reminder-icon {
+    background: #3f2216;
+    color: #fdba74;
+}
+html[data-theme="dark"] .appointment-reminder.is-pending {
+    border-left-color: #60a5fa;
+}
+html[data-theme="dark"] .appointment-reminder.is-pending .appointment-reminder-icon {
+    background: #172a4a;
+    color: #93c5fd;
+}
+html[data-theme="dark"] body .appointment-reminder button.button-primary,
+html[data-theme="dark"] body .appointment-reminder button.button-primary:hover:not(:disabled) {
+    border: 0 !important;
+    background: linear-gradient(115deg, #00a98b, #2f80ed) !important;
+    color: #fff !important;
+}

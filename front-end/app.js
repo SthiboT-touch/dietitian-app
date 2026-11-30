@@ -1,4 +1,4 @@
-﻿const authScreen = document.querySelector("#authScreen");
+const authScreen = document.querySelector("#authScreen");
 const workspace = document.querySelector("#workspace");
 const loginForm = document.querySelector("#loginForm");
 const passwordResetRequestForm = document.querySelector("#passwordResetRequestForm");
@@ -427,12 +427,18 @@ if (isDietitian) {
     startAppointmentReminders();
 }
 
-// Appointment reminders: patients and dietitians get a pop-up for a confirmed
-// appointment within the next 24 hours, and again when it is about to start.
+// Appointment pop-ups for patients and dietitians.
+// - Requests: a dietitian sees each new booking request; a patient sees that a
+//   request was sent, then whether it was confirmed or declined. Each of these
+//   shows once per device (localStorage), even across sign-ins.
+// - Reminders: a confirmed appointment within 24 hours, and again when it is
+//   about to start. These show once per sign-in (sessionStorage).
 const APPOINTMENT_REMINDER_WINDOW_MS = 24 * 60 * 60 * 1000;
 const APPOINTMENT_STARTING_SOON_MS = 15 * 60 * 1000;
-const APPOINTMENT_REMINDER_CHECK_MS = 5 * 60 * 1000;
+const APPOINTMENT_REMINDER_CHECK_MS = 60 * 1000;
 const appointmentRemindersSeenKey = "nutrition-practice-appointment-reminders-seen";
+const appointmentNoticesSeenPrefix = "nutrition-practice-appointment-notices:";
+const APPOINTMENT_PERSISTENT_STAGES = new Set(["request", "requested", "confirmed", "declined"]);
 let appointmentReminderTimer = null;
 
 function startAppointmentReminders() {
@@ -440,66 +446,113 @@ function startAppointmentReminders() {
     if (!currentUser || !["client", "dietitian"].includes(currentUser.type)) return;
     void checkAppointmentReminders();
     appointmentReminderTimer = setInterval(checkAppointmentReminders, APPOINTMENT_REMINDER_CHECK_MS);
+    document.addEventListener("visibilitychange", checkAppointmentRemindersWhenVisible);
 }
 
 function stopAppointmentReminders() {
     if (appointmentReminderTimer) clearInterval(appointmentReminderTimer);
     appointmentReminderTimer = null;
+    document.removeEventListener("visibilitychange", checkAppointmentRemindersWhenVisible);
     document.querySelector("#appointmentReminder")?.remove();
 }
 
-function seenAppointmentReminders() {
+function checkAppointmentRemindersWhenVisible() {
+    if (document.visibilityState === "visible") void checkAppointmentReminders();
+}
+
+function appointmentNoticeStorage(stage) {
+    return APPOINTMENT_PERSISTENT_STAGES.has(stage)
+        ? { store: localStorage, key: appointmentNoticesSeenPrefix + (currentUser?.id || "") }
+        : { store: sessionStorage, key: appointmentRemindersSeenKey };
+}
+
+function seenAppointmentReminders(stage = "upcoming") {
+    const { store, key } = appointmentNoticeStorage(stage);
     try {
-        return new Set(JSON.parse(sessionStorage.getItem(appointmentRemindersSeenKey) || "[]"));
+        return new Set(JSON.parse(store.getItem(key) || "[]"));
     } catch (_) {
         return new Set();
     }
 }
 
-function markAppointmentReminderSeen(key) {
-    const seen = seenAppointmentReminders();
-    seen.add(key);
-    sessionStorage.setItem(appointmentRemindersSeenKey, JSON.stringify([...seen].slice(-50)));
+function markAppointmentReminderSeen(appointmentId, stage) {
+    const { store, key } = appointmentNoticeStorage(stage);
+    const seen = seenAppointmentReminders(stage);
+    seen.add(`${appointmentId}:${stage}`);
+    try {
+        store.setItem(key, JSON.stringify([...seen].slice(-200)));
+    } catch (_) {
+        /* storage full or blocked: the notice may show again, which is harmless */
+    }
 }
+
+function isAppointmentNoticeSeen(appointmentId, stage) {
+    return seenAppointmentReminders(stage).has(`${appointmentId}:${stage}`);
+}
+
+// Which pop-ups apply to this appointment right now, most urgent first.
+function appointmentNoticeStages(appointment, startsAt, now, role) {
+    const status = String(appointment.status || "").toUpperCase();
+    const isFuture = startsAt > now;
+    const stages = [];
+    if (["CONFIRMED", "SCHEDULED"].includes(status)) {
+        const startingSoon = startsAt > now - APPOINTMENT_STARTING_SOON_MS && startsAt - now <= APPOINTMENT_STARTING_SOON_MS;
+        if (startingSoon) stages.push("soon");
+        if (role === "client" && isFuture && !startingSoon) stages.push("confirmed");
+        if (isFuture && !startingSoon && startsAt - now <= APPOINTMENT_REMINDER_WINDOW_MS) stages.push("upcoming");
+    } else if (status === "PENDING" && isFuture) {
+        stages.push(role === "dietitian" ? "request" : "requested");
+    } else if (status === "REJECTED" && isFuture && role === "client") {
+        stages.push("declined");
+    }
+    return stages;
+}
+
+const APPOINTMENT_STAGE_PRIORITY = { soon: 0, declined: 1, confirmed: 2, request: 3, requested: 4, upcoming: 5 };
 
 async function checkAppointmentReminders() {
     const user = currentUser;
-    if (!user || document.querySelector("#appointmentReminder")) return;
+    if (!user || document.querySelector("#appointmentReminder") || document.visibilityState === "hidden") return;
     let appointments;
     try {
         const filter = user.type === "client" ? `client_id=${encodeURIComponent(user.id)}` : `dietitian_id=${encodeURIComponent(user.id)}`;
         appointments = await request(`/api/v1/appointments?${filter}`);
     } catch (_) {
-        return; // Reminders are a convenience; never interrupt the workspace with an error.
+        return; // Pop-ups are a convenience; never interrupt the workspace with an error.
     }
-    if (currentUser !== user || !Array.isArray(appointments)) return;
+    if (currentUser !== user || !Array.isArray(appointments) || document.querySelector("#appointmentReminder")) return;
     const now = Date.now();
-    const seen = seenAppointmentReminders();
-    const upcoming = appointments
-        .filter((appointment) => ["CONFIRMED", "SCHEDULED"].includes(String(appointment.status).toUpperCase()))
+    const notice = appointments
         .map((appointment) => ({ appointment, startsAt: new Date(appointment.appointment_date).getTime() }))
-        .filter(({ startsAt }) => Number.isFinite(startsAt) && startsAt > now - APPOINTMENT_STARTING_SOON_MS && startsAt - now <= APPOINTMENT_REMINDER_WINDOW_MS)
-        .sort((a, b) => a.startsAt - b.startsAt)
-        .map((entry) => ({ ...entry, stage: entry.startsAt - now <= APPOINTMENT_STARTING_SOON_MS ? "soon" : "upcoming" }))
-        .find(({ appointment, stage }) => !seen.has(`${appointment.appointment_id}:${stage}`));
-    if (!upcoming) return;
+        .filter(({ startsAt }) => Number.isFinite(startsAt))
+        .flatMap(({ appointment, startsAt }) =>
+            appointmentNoticeStages(appointment, startsAt, now, user.type)
+                .filter((stage) => !isAppointmentNoticeSeen(appointment.appointment_id, stage))
+                .map((stage) => ({ appointment, startsAt, stage })),
+        )
+        .sort((a, b) => APPOINTMENT_STAGE_PRIORITY[a.stage] - APPOINTMENT_STAGE_PRIORITY[b.stage] || a.startsAt - b.startsAt)[0];
+    if (!notice) return;
     let otherParty = user.type === "client" ? "your dietitian" : "a patient";
     if (user.type === "dietitian") {
         try {
             const patients = await request(`/api/v1/clients?dietitian_id=${encodeURIComponent(user.id)}`);
-            const patient = patients.find((item) => String(item.id ?? item.client_id) === String(upcoming.appointment.client_id));
+            const patient = patients.find((item) => String(item.id ?? item.client_id) === String(notice.appointment.client_id));
             if (patient) otherParty = patient.name || patient.full_name || otherParty;
         } catch (_) {
-            /* the reminder still works without the patient's name */
+            /* the pop-up still works without the patient's name */
         }
     }
-    if (currentUser !== user) return;
-    showAppointmentReminder(upcoming, otherParty);
+    if (currentUser !== user || document.querySelector("#appointmentReminder")) return;
+    showAppointmentReminder(notice, otherParty);
 }
 
-function appointmentReminderHeadline(startsAt, stage) {
+function appointmentReminderHeadline(startsAt, stage, otherParty) {
     const minutes = Math.round((startsAt - Date.now()) / 60000);
     if (stage === "soon") return minutes <= 0 ? "Your appointment is starting now" : `Your appointment starts in ${minutes} minute${minutes === 1 ? "" : "s"}`;
+    if (stage === "request") return `New appointment request from ${otherParty}`;
+    if (stage === "requested") return "Appointment request sent";
+    if (stage === "confirmed") return "Your appointment is confirmed";
+    if (stage === "declined") return "Your appointment request was declined";
     const start = new Date(startsAt);
     const today = new Date();
     const tomorrow = new Date(today);
@@ -509,38 +562,60 @@ function appointmentReminderHeadline(startsAt, stage) {
     return "You have an upcoming appointment";
 }
 
+function appointmentReminderNote(stage) {
+    return {
+        request: "Review it to confirm or decline.",
+        requested: "We'll let you know here as soon as your dietitian confirms it.",
+        declined: "Your dietitian couldn't take this time. Please choose another slot.",
+    }[stage] || "";
+}
+
 function showAppointmentReminder({ appointment, startsAt, stage }, otherParty) {
     const isVirtual = [appointment.appointment_type, appointment.consultation_type, appointment.visit_type]
         .some((value) => String(value || "").toUpperCase() === "VIRTUAL");
     const when = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }).format(new Date(startsAt));
     const canJoin = stage === "soon" && isVirtual && /^https:\/\//i.test(String(appointment.meeting_link || ""));
     const viewName = currentUser.type === "client" ? "client-appointments" : "appointment-requests";
+    const viewLabel = { request: "Review request", declined: "Book another time", requested: "View request" }[stage] || "View appointment";
+    const tone = stage === "soon" || stage === "request" ? " is-soon" : stage === "declined" ? " is-declined" : stage === "requested" ? " is-pending" : "";
+    const note = appointmentReminderNote(stage);
+    const icon = stage === "declined"
+        ? '<path d="m15 13-4 4M11 13l4 4"/>'
+        : stage === "request" || stage === "requested"
+          ? '<path d="M12 13v3l2 1"/>'
+          : '<path d="m9 16 2 2 4-4"/>';
     const reminder = document.createElement("section");
     reminder.id = "appointmentReminder";
-    reminder.className = `appointment-reminder${stage === "soon" ? " is-soon" : ""}`;
+    reminder.className = `appointment-reminder${tone}`;
     reminder.setAttribute("role", "alertdialog");
     reminder.setAttribute("aria-labelledby", "appointmentReminderTitle");
     reminder.setAttribute("aria-describedby", "appointmentReminderDetails");
     reminder.innerHTML = `
-      <span class="appointment-reminder-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="m9 16 2 2 4-4"/></svg></span>
+      <span class="appointment-reminder-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>${icon}</svg></span>
       <div class="appointment-reminder-content">
-        <h2 id="appointmentReminderTitle">${escapeHtml(appointmentReminderHeadline(startsAt, stage))}</h2>
+        <h2 id="appointmentReminderTitle">${escapeHtml(appointmentReminderHeadline(startsAt, stage, otherParty))}</h2>
         <div id="appointmentReminderDetails">
           <p class="appointment-reminder-when">${escapeHtml(when)}</p>
           <p>${isVirtual ? "Virtual consultation" : "In-person visit"} with ${escapeHtml(otherParty)}${appointment.duration ? ` · ${escapeHtml(appointment.duration)} min` : ""}</p>
+          ${note ? `<p class="appointment-reminder-note">${escapeHtml(note)}</p>` : ""}
         </div>
         <div class="appointment-reminder-actions">
           ${canJoin ? `<a class="button button-primary" href="${escapeHtml(appointment.meeting_link)}" target="_blank" rel="noopener noreferrer" data-reminder-join>Join meeting</a>` : ""}
-          <button class="button ${canJoin ? "appointment-reminder-secondary" : "button-primary"}" type="button" data-reminder-view>View appointment</button>
+          <button class="button ${canJoin ? "appointment-reminder-secondary" : "button-primary"}" type="button" data-reminder-view>${escapeHtml(viewLabel)}</button>
           <button class="appointment-reminder-dismiss" type="button" data-reminder-dismiss>Dismiss</button>
         </div>
       </div>
-      <button class="appointment-reminder-close" type="button" aria-label="Close reminder" data-reminder-dismiss>&times;</button>`;
+      <button class="appointment-reminder-close" type="button" aria-label="Close notification" data-reminder-dismiss>&times;</button>`;
     const close = () => {
-        markAppointmentReminderSeen(`${appointment.appointment_id}:${stage}`);
+        markAppointmentReminderSeen(appointment.appointment_id, stage);
+        // A confirmation already shows the date, so skip a same-day reminder right after it.
+        if (stage === "confirmed") markAppointmentReminderSeen(appointment.appointment_id, "upcoming");
         reminder.classList.add("is-leaving");
-        setTimeout(() => reminder.remove(), 200);
         document.removeEventListener("keydown", onKeydown);
+        setTimeout(() => {
+            reminder.remove();
+            void checkAppointmentReminders(); // show the next notice, if any
+        }, 200);
     };
     const onKeydown = (event) => {
         if (!reminder.isConnected) {

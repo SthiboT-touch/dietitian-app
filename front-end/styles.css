@@ -3535,3 +3535,21 @@ textarea {
         transition: none;
     }
 }
+.appointment-reminder.is-declined {
+    border-left-color: #c2410c;
+}
+.appointment-reminder.is-declined .appointment-reminder-icon {
+    background: #fde8df;
+    color: #c2410c;
+}
+.appointment-reminder.is-pending {
+    border-left-color: #2563eb;
+}
+.appointment-reminder.is-pending .appointment-reminder-icon {
+    background: #e3ecfd;
+    color: #2563eb;
+}
+.appointment-reminder p.appointment-reminder-note {
+    color: #4b5747;
+    font-style: italic;
+}
