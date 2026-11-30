@@ -3397,3 +3397,141 @@ textarea {
 .qr-scanner-video[hidden] {
     display: none;
 }
+
+/* Appointment reminder pop-up */
+.appointment-reminder {
+    position: fixed;
+    top: 88px;
+    right: 24px;
+    z-index: 1000;
+    display: flex;
+    gap: 14px;
+    width: min(400px, calc(100vw - 32px));
+    padding: 18px 44px 18px 18px;
+    border: 1px solid #d6e2cf;
+    border-left: 5px solid var(--green-deep);
+    border-radius: 14px;
+    background: #fff;
+    color: #1f2d1d;
+    box-shadow: 0 18px 44px rgba(31, 45, 29, 0.18);
+    animation: appointmentReminderIn 0.28s ease-out;
+}
+.appointment-reminder.is-soon {
+    border-left-color: #d97706;
+}
+.appointment-reminder.is-leaving {
+    opacity: 0;
+    transform: translateY(-8px);
+    transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.appointment-reminder-icon {
+    display: inline-grid;
+    flex: none;
+    width: 42px;
+    height: 42px;
+    place-items: center;
+    border-radius: 12px;
+    background: #e9f3e4;
+    color: var(--green-deep);
+}
+.appointment-reminder.is-soon .appointment-reminder-icon {
+    background: #fdf0dc;
+    color: #b45309;
+}
+.appointment-reminder-content {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+}
+.appointment-reminder h2 {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.3;
+}
+.appointment-reminder p {
+    margin: 0;
+    color: #5d6a59;
+    font-size: 13px;
+}
+.appointment-reminder .appointment-reminder-when {
+    color: #1f2d1d;
+    font-weight: 600;
+}
+.appointment-reminder-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}
+.appointment-reminder-actions .button {
+    min-height: 38px;
+    padding: 0 14px;
+    font-size: 13px;
+    text-decoration: none;
+}
+.appointment-reminder-secondary {
+    border: 1px solid #cfdcc7;
+    background: #fff;
+    color: var(--green-deep);
+}
+.appointment-reminder-dismiss {
+    padding: 8px 6px;
+    border: 0;
+    background: none;
+    color: #66735f;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+.appointment-reminder-dismiss:hover {
+    color: #1f2d1d;
+    text-decoration: underline;
+}
+.appointment-reminder-close {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 30px;
+    height: 30px;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: #66735f;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+}
+.appointment-reminder-close:hover {
+    background: #f0f3ea;
+}
+.appointment-reminder :focus-visible {
+    outline: 3px solid rgba(47, 138, 91, 0.35);
+    outline-offset: 2px;
+}
+@keyframes appointmentReminderIn {
+    from {
+        opacity: 0;
+        transform: translateY(-12px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+@media (max-width: 640px) {
+    .appointment-reminder {
+        top: auto;
+        right: 16px;
+        bottom: 16px;
+        left: 16px;
+        width: auto;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .appointment-reminder,
+    .appointment-reminder.is-leaving {
+        animation: none;
+        transition: none;
+    }
+}

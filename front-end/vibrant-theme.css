@@ -689,3 +689,48 @@ html[data-theme="dark"] .form-message {
     background: #484d53 !important;
     color: #e4e7ea !important;
 }
+
+/* Appointment reminder pop-up in dark mode */
+html[data-theme="dark"] .appointment-reminder {
+    border-color: #3d4a44;
+    border-left-color: #2fb38a;
+    background: #23292e;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+}
+html[data-theme="dark"] .appointment-reminder.is-soon {
+    border-left-color: #f59e0b;
+}
+html[data-theme="dark"] .appointment-reminder h2,
+html[data-theme="dark"] .appointment-reminder .appointment-reminder-when {
+    color: #f1f5f2 !important;
+}
+html[data-theme="dark"] .appointment-reminder p {
+    color: #b9c4bd !important;
+}
+html[data-theme="dark"] .appointment-reminder-icon {
+    background: #1d3a30;
+    color: #6ee7b7;
+}
+html[data-theme="dark"] .appointment-reminder.is-soon .appointment-reminder-icon {
+    background: #3d2e12;
+    color: #fbbf24;
+}
+html[data-theme="dark"] body .appointment-reminder button.appointment-reminder-secondary {
+    border: 1px solid #4b5a52 !important;
+    background: transparent !important;
+    color: #d7e3dc !important;
+}
+html[data-theme="dark"] body .appointment-reminder button.appointment-reminder-dismiss,
+html[data-theme="dark"] body .appointment-reminder button.appointment-reminder-close {
+    border: 0 !important;
+    background: transparent !important;
+    color: #aab6af !important;
+}
+html[data-theme="dark"] body .appointment-reminder button.appointment-reminder-secondary:hover:not(:disabled),
+html[data-theme="dark"] body .appointment-reminder button.appointment-reminder-close:hover:not(:disabled) {
+    background: #323a40 !important;
+}
+html[data-theme="dark"] body .appointment-reminder button.appointment-reminder-dismiss:hover:not(:disabled) {
+    background: transparent !important;
+    color: #f1f5f2 !important;
+}
