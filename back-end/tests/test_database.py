@@ -284,6 +284,36 @@ def test_sqlite_admin_setup_and_login_work(tmp_path, monkeypatch):
     admin_sessions_db.pop(result["access_token"], None)
 
 
+def test_sqlite_cursor_accepts_none_parameters(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///./app.db")
+    monkeypatch.setenv("SQLITE_PATH", str(tmp_path / "app.db"))
+
+    with database.cursor() as cursor:
+        cursor.execute("SELECT 1 AS one", None)
+        assert cursor.fetchone() == {"one": 1}
+
+
+def test_sqlite_admin_list_views_work_without_branch_filter(tmp_path, monkeypatch):
+    """Admin lists pass None as parameters when no branch filter applies."""
+    import config
+    from routers.auth_admin import (
+        get_pending_dietitian_approvals,
+        list_admin_audit_logs,
+        list_admin_clients,
+        list_admin_dietitians,
+    )
+
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///./app.db")
+    monkeypatch.setenv("SQLITE_PATH", str(tmp_path / "app.db"))
+    monkeypatch.setattr(config, "DATABASE_ENABLED", True)
+    identity = ("admin", "admin-1")
+
+    assert get_pending_dietitian_approvals(identity=identity) == []
+    assert list_admin_dietitians(identity=identity) is not None
+    assert list_admin_clients(identity=identity) is not None
+    assert list_admin_audit_logs(identity=identity) is not None
+
+
 def test_sqlite_admin_account_search_works(tmp_path, monkeypatch):
     import config
     from routers.support import find_accounts

@@ -150,7 +150,8 @@ class _SQLiteCursor:
         query = re.sub(r"\bNOW\(\)", "CURRENT_TIMESTAMP", query, flags=re.IGNORECASE)
         query = re.sub(r"\s+FOR UPDATE(?:\s+SKIP LOCKED)?\b", "", query, flags=re.IGNORECASE)
         query = re.sub(r"%s", "?", query)
-        self._cursor.execute(query, parameters)
+        # psycopg treats None as "no parameters"; sqlite3 rejects it.
+        self._cursor.execute(query, () if parameters is None else parameters)
         return self
 
     def __getattr__(self, name):
