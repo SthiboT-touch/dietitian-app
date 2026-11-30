@@ -717,6 +717,54 @@ def _chat_identity(role: str, user_id: str, authorization: Optional[str]) -> str
     raise HTTPException(status_code=422, detail="Unsupported chat role")
 
 
+_ai_status_probe: dict = {"checked_at": 0.0, "result": None}
+
+
+@router.get("/api/v1/ai/status", tags=["6. Nutrition Assistant & Review Workflow"])
+def ai_status():
+    """Report the AI configuration without secrets, plus a cached one-line test call.
+
+    The probe runs at most once every five minutes so this endpoint cannot be
+    used to spend model quota.
+    """
+    import time
+
+    status: dict[str, Any] = {}
+    try:
+        settings = _provider_settings()
+    except ValueError as error:
+        return {"provider": os.getenv("AI_PROVIDER", ""), "ok": False, "error": str(error)}
+    status["provider"] = settings["provider"]
+    status["model"] = settings["model"]
+    if settings["provider"] == "azure":
+        endpoint = os.getenv("AZURE_OPENAI_ENDPOINT", "").strip()
+        status["endpoint_host"] = re.sub(r"^https://([^/]+).*$", r"\1", endpoint) if endpoint else None
+        status["api_key_set"] = bool(os.getenv("AZURE_OPENAI_API_KEY", "").strip())
+    elif settings["provider"] == "gemini":
+        status["api_key_set"] = bool(os.getenv("GEMINI_API_KEY", "").strip())
+
+    now = time.monotonic()
+    if _ai_status_probe["result"] is None or now - _ai_status_probe["checked_at"] > 300:
+        started = time.monotonic()
+        try:
+            reply = _create_chat_model().invoke("Reply with the single word: ready")
+            text = getattr(reply, "text", None)
+            text = text() if callable(text) else text
+            probe = {"ok": bool((text or str(reply.content)).strip())}
+        except Exception as error:  # report the failure kind only; messages may echo request data
+            probe = {"ok": False, "error_type": type(error).__name__}
+            message = str(error)
+            if type(error) is ValueError and any(
+                hint in message for hint in ("is not set", "must start with", "Unsupported AI_PROVIDER")
+            ):
+                probe["error"] = message  # our own configuration messages carry no secrets
+        probe["seconds"] = round(time.monotonic() - started, 1)
+        _ai_status_probe.update(checked_at=now, result=probe)
+    status["probe"] = _ai_status_probe["result"]
+    status["ok"] = bool(status["probe"].get("ok"))
+    return status
+
+
 @router.post("/api/v1/ai/chat", tags=["6. Nutrition Assistant & Review Workflow"])
 def chat_with_ai(data: AIChatRequest, authorization: Optional[str] = Header(default=None)):
     identity = _chat_identity(data.role, data.user_id, authorization)

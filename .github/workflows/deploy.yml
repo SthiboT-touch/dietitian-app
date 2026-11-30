@@ -51,7 +51,11 @@ jobs:
                   exit 1
                 fi ;;
             esac
-            echo "AI provider: ${AI_PROVIDER:-ollama}"
+            # Secret values are masked in logs, so report only whether each one arrived.
+            for name in AI_PROVIDER AZURE_OPENAI_ENDPOINT AZURE_OPENAI_API_KEY AZURE_OPENAI_DEPLOYMENT GEMINI_API_KEY; do
+              eval "value=\${$name:-}"
+              if [ -n "$value" ]; then echo "$name: set"; else echo "$name: not set"; fi
+            done
             git fetch origin main
             git reset --hard FETCH_HEAD
             mkdir -p data backups
@@ -125,6 +129,8 @@ jobs:
               exit 1
             fi
             docker compose up -d --build
+            # nginx.conf is a single-file bind mount; restart so a changed config is read.
+            docker compose restart frontend
             for attempt in $(seq 1 30); do
               if docker compose exec -T api python -c 'import urllib.request,json; h=json.load(urllib.request.urlopen("http://localhost:8000/health")); assert h["database"] == "online"'; then
                 break

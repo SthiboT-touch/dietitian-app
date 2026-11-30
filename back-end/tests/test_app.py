@@ -811,6 +811,37 @@ def test_azure_provider_without_key_fails_cleanly(monkeypatch):
         ai._create_chat_model()
 
 
+def test_ai_status_reports_configuration_without_secrets(monkeypatch):
+    monkeypatch.setenv("AI_PROVIDER", "azure")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example-resource.services.ai.azure.com/openai/v1/")
+    monkeypatch.setattr(ai, "_ai_status_probe", {"checked_at": 0.0, "result": None})
+
+    payload = client.get("/api/v1/ai/status").json()
+
+    assert payload["provider"] == "azure"
+    assert payload["endpoint_host"] == "example-resource.services.ai.azure.com"
+    assert payload["api_key_set"] is False
+    assert payload["ok"] is False
+    assert payload["probe"]["error"] == "AZURE_OPENAI_API_KEY is not set"
+
+
+def test_ai_status_probe_reports_error_type_only(monkeypatch):
+    class Boom(Exception):
+        pass
+
+    class FailingModel:
+        def invoke(self, *args, **kwargs):
+            raise Boom("secret prompt text")
+
+    monkeypatch.setattr(ai, "_ai_status_probe", {"checked_at": 0.0, "result": None})
+    monkeypatch.setattr(ai, "_create_chat_model", lambda **kwargs: FailingModel())
+
+    payload = client.get("/api/v1/ai/status").json()
+
+    assert payload["probe"] == {"ok": False, "error_type": "Boom", "seconds": payload["probe"]["seconds"]}
+    assert "secret" not in json.dumps(payload)
+
+
 def test_gemini_plan_errors_return_503(monkeypatch):
     from google.genai.errors import APIError
 
